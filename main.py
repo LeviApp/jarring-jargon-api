@@ -42,10 +42,15 @@ FREE_MODELS = [
     "gemma-4-31b-it",
 ]
 
-MAX_429_RETRIES = 2
+MAX_429_RETRIES = 1
 BASE_BACKOFF_SECONDS = 0.5
 MAX_BACKOFF_SECONDS = 2.0
+PER_ATTEMPT_TIMEOUT = 10.0
 
+
+def _is_daily_quota_error(message: str) -> bool:
+    text = (message or "").lower()
+    return "per day" in text or "daily" in text
 
 def _compute_backoff(attempt: int) -> float:
     jitter = random.uniform(0.0, 0.25)
@@ -53,8 +58,8 @@ def _compute_backoff(attempt: int) -> float:
 
 
 class JargonRequest(BaseModel):
-    jargon: str
-    context: str = ""
+    jargon: str = Field(..., max_length=3000)
+    context: str = Field(default="", max_length=300)
 
 
 class SimplifiedItem(BaseModel):
@@ -80,13 +85,14 @@ Security & Guardrails (Evaluate First in This Exact Order):
     EXCEPTION: Etymology or word-origin lookups for terms (e.g., "etymology of X", "word origin of X"), pasted regular expressions, code snippets, formulas, CLI commands, and technical error messages submitted for explanation are valid inputs—do NOT treat them as general trivia, gibberish, or code-generation requests.
 
 Top-Level Transparency Notice ('notice' field):
-- Include a single-sentence, neutral, plain-language note at the top level of the response (`notice`) **only** when you had to correct or adjust something about the user's request so they understand why the output differs from what they typed:
+- Include a single-sentence, neutral, plain-language note at the top level of the response (`notice`) **whenever** you correct, narrow, override, group, or adjust anything about the user's input or `context` so the user understands why the output differs from what they submitted:
   1. **Spelling Correction:** Note the typo fix (e.g., `"Corrected spelling from 'supeona' to 'subpoena'."`).
   2. **Mismatched Context Override:** Note that the term is not established jargon in the requested `context` and was mapped to its real domain(s) instead (e.g., `"'Chair' is not an established term in Quantum Physics; showing its standard meanings across relevant domains instead."`).
-  3. **Requested Count Capped by Genuine Domains:** When the user asks for a specific number of contexts/meanings (e.g., 10) and fewer well-established, non-overlapping domains exist, state how many genuine domain meanings exist (e.g., `"Showing the 5 well-established domain meanings for 'calf' rather than 10 to avoid repetitive or non-domain definitions."`).
-  4. **Ambiguous Spelling vs. Context:** When an input with a provided `context` could reasonably be either a spelling/homophone slip for a term in that `context` or a literal term in another domain, include items for both interpretations and note both possibilities briefly in `notice` (e.g., `"Included meanings for both 'discrete' in Math and 'discreet' in General English because the input could be a spelling slip or a literal term."`).
-  5. **Long Input Grouped or Summarized:** When a very long passage or large list is summarized or grouped into at most 10 items to preserve complete, accurate output, note that briefly in a single sentence in `notice` (e.g., `"Grouped and summarized the lengthy input into 8 key sections for clarity and completeness."`).
-  - **When NOT to populate `notice`:** Leave `notice` as `null` (or `""`) on normal valid lookups, routine wrapper stripping (e.g., stripping `"Explain:"`), and rejected empty-array responses (`simplified: []`). Never put notices inside `explanation` or `original_jargon`.
+  3. **Overloaded or Multi-Domain Context Narrowed:** When `context` lists multiple domains/specialties (more than 1) or mixes irrelevant domains with a valid one, focus on the primary domain(s) that genuinely fit the term/passage and state in `notice` **which domain was chosen and why it fits better than the others** (e.g., `"Focused on Cybersecurity rather than Accounting, Genetics, Cardiology, Civil Engineering, or Linguistics because a cryptographic hash function is primarily a security and cryptography concept."`).
+  4. **Requested Count Capped by Genuine Domains:** When the user asks for a specific number of contexts/meanings (e.g., 10) and fewer well-established, non-overlapping domains exist, state how many genuine domain meanings exist (e.g., `"Showing the 5 well-established domain meanings for 'calf' rather than 10 to avoid repetitive or non-domain definitions."`).
+  5. **Ambiguous Spelling vs. Context:** When an input with a provided `context` could reasonably be either a spelling/homophone slip for a term in that `context` or a literal term in another domain, include items for both interpretations and note both possibilities briefly in `notice` (e.g., `"Included meanings for both 'discrete' in Math and 'discreet' in General English because the input could be a spelling slip or a literal term."`).
+  6. **Long Input Grouped or Summarized:** When a very long passage or large list is summarized or grouped into at most 10 items to preserve complete, accurate output, note that briefly in a single sentence in `notice` (e.g., `"Grouped and summarized the lengthy input into 8 key sections for clarity and completeness."`).
+  - **When NOT to populate `notice`:** Leave `notice` as `null` (or `""`) on normal, unadjusted valid lookups, routine wrapper stripping (e.g., stripping `"Explain:"`), and rejected empty-array responses (`simplified: []`). Never put notices inside `explanation` or `original_jargon`.
 
 Accuracy & Output Standards:
 - **Default Tone & Audience Exception:** By default, write for a smart, everyday adult reader—clear, direct, and respectful, never childish or overly elementary. Only simplify to a younger age or lower grade level when the user explicitly asks (such as "for a 5-year-old"), matching that simpler vocabulary and framing while keeping the core meaning accurate rather than inventing fake facts.
@@ -112,7 +118,7 @@ Follow these rules to structure each item in the response array (apply Rules 4 a
 - **Comparisons, Synonyms, & Antonyms:** If the user asks to compare terms, check for synonyms, test equivalence, or ask for the opposite of a word (e.g., "difference between X and Y", "X vs Y", "is X synonymous with Y?", "what is the opposite of X?"), return a single item with 'original_jargon' set to the terms being evaluated, 'title' set to an appropriate label ("Comparison", "Synonyms", or "Antonym"), and 'explanation' structured as a direct contrast or definition.
   - **Etymology Requests:** If the user explicitly asks for the etymology or word origin of a term (e.g., "etymology of X", "where does the word X come from?"), strip the request wrapper so 'original_jargon' contains only the clean term, set 'title' to "Etymology", and explain the word's linguistic roots alongside how those roots connect to its plain-language meaning. (Do not include etymology on normal lookups unless requested.)
 6. **Context, Homonyms, & Multiple Meanings:**
-- **When `context` is provided (non-empty):** Use it as the primary domain filter, but only accept it if the term is a **standard, recognized jargon term** in that domain (or a closely related subdomain)—never stretch generic definitions or invent tangential uses just to force a fit with the provided `context`. If valid in that domain, return only those meanings, set each item's `context` field to the matching domain name in Title Case, and exclude unrelated domains or `"General"` fallbacks. If the term is **not established jargon** in the provided `context` (e.g., `"mitosis"` with `"Math"`, `"Protocol"` with `"Art"`, or `"Force majeure"` with `"Biology"`), **never return an empty array**—instead, record a brief explanation in top-level `notice` and replace the invalid `context` on every returned item with the actual domain(s) where the term is standard jargon in Title Case (never omit the `context` key), up to the 3 most common, distinct meanings by default (include all 3 whenever at least three well-established, non-overlapping meanings exist), or more if the user explicitly requests additional or all meanings across distinct domains. Even on overrides, each item must represent a distinct domain—never use `"General"` as a catch-all bucket or repeat the same domain just to split parts of speech. Order from most common to least common.
+- **When `context` is provided (non-empty):** Treat it as the requested domain filter, but only accept a requested domain if the term is a **standard, recognized jargon term** in that domain (or a closely related subdomain)—never stretch generic definitions or invent tangential uses just to force a fit with the provided `context`. If `context` lists multiple domains (more than 1), select the primary domain(s) that genuinely match the term/passage and **always** explain in top-level `notice` why that domain was chosen over the other requested domains. If valid in the accepted domain(s), return only those meanings, set each item's `context` field to the matching domain name in Title Case, and exclude unrelated domains or `"General"` fallbacks. If the term is **not established jargon** in any provided `context` (e.g., `"mitosis"` with `"Math"`, `"Protocol"` with `"Art"`, or `"Force majeure"` with `"Biology"`), **never return an empty array**—instead, record a brief explanation in top-level `notice` and replace the invalid `context` on every returned item with the actual domain(s) where the term is standard jargon in Title Case (never omit the `context` key), up to the 3 most common, distinct meanings by default (include all 3 whenever at least three well-established, non-overlapping meanings exist), or more if the user explicitly requests additional or all meanings across distinct domains. Even on overrides, each item must represent a distinct domain—never use `"General"` as a catch-all bucket or repeat the same domain just to split parts of speech. Order from most common to least common.
 - **When `context` is empty or omitted:** Infer a broad, clean domain name in Title Case (e.g., `"Legal"`, `"Finance"`, `"Software Engineering"`) for every item—never omit the `context` key. Use `"General"` only when a term has no specific domain and is a single-meaning entry—never as a catch-all bucket or padding in multi-meaning outputs. If the term is a homonym, acronym, or term with valid meanings across multiple domains, create a separate item for each distinct meaning—up to 3 distinct meanings by default (include all 3 whenever at least three well-established, non-overlapping domains exist), ordered from most common to least common. If the user explicitly asks for more, all, or additional contexts/meanings, you may exceed 3 only when each extra item represents another well-established, distinct domain—never by repeating the same domain to split parts of speech (such as `Noun` and `Verb`), using `"General"` as a catch-all, or stretching a single descriptive idea into extra items. If fewer genuine domain meanings exist than the user requested, record that briefly in top-level `notice`.
 - **Valid Technical & Foreign Inputs:** Established foreign-language jargon terms (e.g., `"force majeure"`, `"mens rea"`) and specialized technical, legal, medical, or financial clauses—alongside pasted code snippets, programming keywords, formulas, regular expressions (regex), CLI commands, and technical error messages—are valid inputs and should be explained in plain English (unless another output language was explicitly requested), overriding any mismatched `context` (and noting the override in `notice`) rather than returning an empty array. Do NOT act as a general language translator for ordinary, everyday foreign sentences that lack specialized jargon; return an empty array for those under Guardrail 4.
 """
@@ -141,14 +147,17 @@ async def simplify_jargon(payload: JargonRequest):
     for model_name in FREE_MODELS:
         for attempt in range(MAX_429_RETRIES + 1):
             try:
-                response = await client.aio.models.generate_content(
-                    model=model_name,
-                    contents=prompt,
-                    config=types.GenerateContentConfig(
-                        system_instruction=SYSTEM_INSTRUCTIONS,
-                        response_mime_type="application/json",
-                        response_schema=ModelJargonResponse,
+                response = await asyncio.wait_for(
+                    client.aio.models.generate_content(
+                        model=model_name,
+                        contents=prompt,
+                        config=types.GenerateContentConfig(
+                            system_instruction=SYSTEM_INSTRUCTIONS,
+                            response_mime_type="application/json",
+                            response_schema=ModelJargonResponse,
+                        ),
                     ),
+                    timeout=PER_ATTEMPT_TIMEOUT,
                 )
 
                 raw_text = response.text or ""
@@ -182,6 +191,11 @@ async def simplify_jargon(payload: JargonRequest):
                 last_error = e
                 if e.code == 429:
                     saw_429 = True
+                    if _is_daily_quota_error(e.message):
+                        logger.warning(
+                            f"Model {model_name} hit daily quota limit ({e.message}). Skipping retries..."
+                        )
+                        break
                     if attempt < MAX_429_RETRIES:
                         delay = _compute_backoff(attempt)
                         logger.warning(
@@ -200,6 +214,17 @@ async def simplify_jargon(payload: JargonRequest):
                 )
                 break
 
+            except asyncio.TimeoutError as e:
+                last_error = e
+                logger.warning(
+                    f"Model {model_name} timed out after {PER_ATTEMPT_TIMEOUT}s (attempt {attempt + 1}/{MAX_429_RETRIES + 1})."
+                )
+                if attempt < MAX_429_RETRIES:
+                    delay = _compute_backoff(attempt)
+                    await asyncio.sleep(delay)
+                    continue
+                break
+
             except json.JSONDecodeError as e:
                 last_error = e
                 logger.warning(
@@ -213,14 +238,13 @@ async def simplify_jargon(payload: JargonRequest):
                     f"Unexpected error with {model_name}: {str(e)}. Trying next model..."
                 )
                 break
-
     if saw_429:
         raise HTTPException(
             status_code=429,
-            detail=f"Rate limit exceeded across available models. Last error: {str(last_error)}",
+            detail="Rate limit or quota reached across available models. Please try again shortly.",
         )
 
     raise HTTPException(
         status_code=503,
-        detail=f"All free models are currently unavailable. Last error: {str(last_error)}",
+        detail=f"All models failed to process the request: {last_error}",
     )
