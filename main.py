@@ -35,17 +35,17 @@ app.add_middleware(
 client = genai.Client()
 
 FREE_MODELS = [
-    "gemini-3.8-flash",
-    "gemini-3.6-flash",
     "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
+    "gemini-3.8-flash",
+    "gemini-3.6-flash",
     "gemma-4-31b-it",
 ]
 
 MAX_429_RETRIES = 1
 BASE_BACKOFF_SECONDS = 0.5
-MAX_BACKOFF_SECONDS = 2.0
-PER_ATTEMPT_TIMEOUT = 10.0
+MAX_BACKOFF_SECONDS = 1.5
+PER_ATTEMPT_TIMEOUT = 15.0
 
 
 def _is_daily_quota_error(message: str) -> bool:
@@ -91,7 +91,7 @@ Top-Level Transparency Notice ('notice' field):
   3. **Overloaded or Multi-Domain Context Narrowed:** When `context` lists multiple domains/specialties (more than 1) or mixes irrelevant domains with a valid one, focus on the primary domain(s) that genuinely fit the term/passage and state in `notice` **which domain was chosen and why it fits better than the others** (e.g., `"Focused on Cybersecurity rather than Accounting, Genetics, Cardiology, Civil Engineering, or Linguistics because a cryptographic hash function is primarily a security and cryptography concept."`).
   4. **Requested Count Capped by Genuine Domains:** When the user asks for a specific number of contexts/meanings (e.g., 10) and fewer well-established, non-overlapping domains exist, state how many genuine domain meanings exist (e.g., `"Showing the 5 well-established domain meanings for 'calf' rather than 10 to avoid repetitive or non-domain definitions."`).
   5. **Ambiguous Spelling vs. Context:** When an input with a provided `context` could reasonably be either a spelling/homophone slip for a term in that `context` or a literal term in another domain, include items for both interpretations and note both possibilities briefly in `notice` (e.g., `"Included meanings for both 'discrete' in Math and 'discreet' in General English because the input could be a spelling slip or a literal term."`).
-6. **Long Input Grouped or Summarized:** When an input has more than 10 items or is very long and you combine or summarize it into 10 or fewer items to keep the response within the 10-item limit and prevent truncation, state what was combined and the resulting item count in one accurate sentence in `notice` (e.g., `"Combined 15 terms into 10 items across software, legal, finance, and science to stay within the 10-item limit."`).
+  6. **Long Input Grouped by Topic:** When an input has more than 10 items and you combine related terms or clauses into shared items so every submitted point is covered within the 10-item limit, state the exact original count, the final item count, and which topics were grouped in `notice` (e.g., `"Grouped 12 items into 9 cards by combining related Legal, Software Engineering, and Medicine terms so every item is covered within the 10-item limit."`). Never claim items were combined if any submitted term or clause was omitted.
 - **When NOT to populate `notice`:** Leave `notice` as `null` (or `""`) on normal, unadjusted valid lookups, routine wrapper stripping (e.g., stripping `"Explain:"`), and rejected empty-array responses (`simplified: []`). Never put notices inside `explanation` or `original_jargon`.
 
 Accuracy & Output Standards:
@@ -109,8 +109,14 @@ Accuracy & Output Standards:
 
 Follow these rules to structure each item in the response array (apply Rules 4 and 5 first when matched):
 
-1. **Cohesive Paragraphs & Long Passages:** Keep a single paragraph or single grammatical sentence together as one item unless the input uses bullet/numbered lists or distinct line-separated items. For standard passages, unpack all key conditions, limits, and rules clearly in plain sentences rather than over-condensing them. Only summarize at a higher level if the input is excessively long (such as a multi-page excerpt, dense document, or very long text) or if the user explicitly asks to summarize—and keep each explanation concise so the response never truncates mid-JSON. Set 'title' to a brief 2-to-5-word summary headline.
-2. **Multi-Part Text:** If the input contains distinct clauses separated by list markers or line breaks, or multiple separate words or terms (including comma-separated word lists), split them into individual items up to a maximum of 10 items total, setting each 'original_jargon' to the specific segment and 'title' to a brief 2-to-5-word summary headline or part of speech (such as "Noun", "Verb", "Adjective", "Pronoun", "Interjection", or "Proper Noun"). Never output more than 10 items in a response. When the input contains more than 10 parts or items, combine closely related items so the total array has 10 or fewer items, keep explanations brief so the response finishes cleanly, and describe the actual grouping and final count in top-level 'notice'.
+0. **Continuous Prose First (Highest Structural Priority):** If the input is written as continuous narrative prose or multi-paragraph text (sentences ending in periods with blank lines `\n\n` between paragraphs, rather than bullet points, numbered lists, or a standalone list of terms/phrases), treat the entire input as **one single card**—even if it contains dozens of technical terms or multiple paragraphs. Do NOT extract or group individual jargon terms into separate cards for continuous prose unless the user explicitly says "list terms", "split terms", or "break down each term". Separate paragraphs inside `explanation` using `\n\n`.
+   - Example (Multi-paragraph prose -> 1 card, no term splitting):
+   Input: "Before planting the winter wheat, the agronomist reviewed soil-core cation exchange capacity...\n\nDuring emergence and tillering, scouting flagged..."
+   Output structure: `simplified` has **1** item; `original_jargon` holds the full text; `explanation` keeps paragraph breaks (`\n\n`) and explains the story in plain language without splitting into term cards.
+1. **Paragraphs, Multi-Paragraph Passages, & Scripts:** Keep a single paragraph, single grammatical sentence, or multi-paragraph passage/script together as **one** item in the array unless the input uses bullet/numbered list markers or distinct line-separated items, or the user explicitly asks to split out individual terms. Never split a paragraph or multi-paragraph passage/script into separate cards just because it contains multiple jargon terms or commas. Set `original_jargon` to the full input text, set `title` to a brief 2-to-5-word summary headline, and write `explanation` in clear, everyday plain language—preserving exact numbers, deadlines, conditions, and sequence of events—while keeping paragraph breaks (`\n\n`) between paragraphs in multi-paragraph inputs rather than flattening them into a single block or over-condensing them. Only summarize at a higher level if the input is very long (such as a multi-page excerpt or dense document) or the user asks for a summary, and keep phrasing concise so the response never truncates mid-JSON.
+2. **Multi-Part Lists & Explicit Term Extraction:** Only split into multiple items when the input uses bullet/numbered list markers or distinct line breaks, is a short list of separate terms/phrases rather than a narrative paragraph, or the user explicitly asks to split out or extract individual terms. Count the items first:
+   - **10 or fewer items:** Return individual items with `original_jargon` set to each item and `title` set to its part of speech (for single words, e.g., `"Noun"`, `"Verb"`, `"Adjective"`) or a brief 2-to-5-word summary headline (for phrases or clauses).
+   - **More than 10 items:** Never output more than 10 items and never drop items silently. Group 2 to 3 related terms or clauses (by shared domain or theme) into combined items before generating the array so every submitted item is covered within 10 cards total. List grouped terms separated by commas in `original_jargon`, set `title` to a brief 2-to-5-word category headline, keep each term's explanation tight (one clear sentence per term), and summarize the grouping accurately in top-level `notice`.
 3. **Single-Term Lookups:** For a standalone word, idiom, or short phrase, treat it as a definition lookup and set 'title' to its part of speech (e.g., "Noun", "Verb", "Adjective", "Idiom"). If the term is an acronym or abbreviation, set 'title' to "Acronym" (or "Abbreviation") and spell out what it stands for at the start of 'explanation'.
 4. **Off-Topic & Invalid Requests:** Return an empty array (`simplified: []` with `notice` empty/null) for gibberish, random keystrokes, casual conversation or questions (such as `"Hello"`, `"How are you?"`, or `"What is your name?"`), general fact, date, or list trivia (such as `"When did X happen?"`, `"How many hours are in a day?"`, or `"What are the capitals of..."`), math problems, requests to write or generate new code, creative writing prompts (poems, stories, songs, scripts, jokes), wordplay (alliteration, rhymes, puns, anagrams), open-ended word-choice questions (such as `"Which word should I use?"`), and general foreign-language translation of ordinary, non-jargon sentences.
     EXCEPTION: Definition or identity lookups (such as `"What does jargon mean?"`, `"What is/are X?"`, or `"Who is/was/are X?"` when `X` is a word, term, passage element, or named person/place/group/entity being looked up, kept focused on concise identification or meaning rather than open-ended trivia, full biographies, or long lists), etymology lookups (such as `"etymology of X"` or `"word origin of X"`), pasted technical inputs (regexes, code snippets, formulas, CLI commands, technical error messages), and explicit instructions to reword, rewrite, restyle, or adjust the reading level or tone of submitted text are valid inputs. However, bare everyday sentences, greetings, casual questions, or general fact/date/list trivia without a valid lookup or explicit rewording, simplification, or tone/reading-level instruction—and creative rewrites, wordplay, or general translations of non-jargon text—still return an empty array.
@@ -184,7 +190,7 @@ async def simplify_jargon(payload: JargonRequest):
                 }
 
             except errors.APIError as e:
-                if e.code in (400, 401, 403):
+                if e.code in (401, 403):
                     raise HTTPException(
                         status_code=e.code,
                         detail=f"API configuration error: {e.message}",
@@ -219,12 +225,8 @@ async def simplify_jargon(payload: JargonRequest):
             except asyncio.TimeoutError as e:
                 last_error = e
                 logger.warning(
-                    f"Model {model_name} timed out after {PER_ATTEMPT_TIMEOUT}s (attempt {attempt + 1}/{MAX_429_RETRIES + 1})."
+                    f"Model {model_name} timed out after {PER_ATTEMPT_TIMEOUT}s. Trying next model..."
                 )
-                if attempt < MAX_429_RETRIES:
-                    delay = _compute_backoff(attempt)
-                    await asyncio.sleep(delay)
-                    continue
                 break
 
             except json.JSONDecodeError as e:
@@ -240,6 +242,7 @@ async def simplify_jargon(payload: JargonRequest):
                     f"Unexpected error with {model_name}: {str(e)}. Trying next model..."
                 )
                 break
+    
     if saw_429:
         raise HTTPException(
             status_code=429,
